@@ -5,10 +5,12 @@ from git_credentials import credentials
 from diagnostics import failure,exception_details,serialize,OperationError
 from job_progress import PREFIX
 from project_storage import discover,configuration,configured_paths,MANIFEST
+import dependency_cache
 
 GITHUB_TOKEN=None
 BUILD_ENV={}
 BUILD_CONFIG={}
+DEPENDENCY_CACHE=None
 
 def readable_release(releases,target):
     # Runtime identities share only the project group; source is mounted read-only.
@@ -126,9 +128,39 @@ def startup_builds(package):
         if remaining!=original:updates[name]=remaining
     return builds,updates
 
+def prepare_dependencies(target,install,locked):
+    started=time.monotonic()
+    report={'dependencies':'installed','chromeReused':False}
+    key=None
+    if locked and DEPENDENCY_CACHE is not None:
+        try:
+            key=dependency_cache.cache_key(target,BUILD_CONFIG,BUILD_ENV)
+            if key and key==DEPENDENCY_CACHE.get('key'):
+                if os.environ.get('UC_PROGRESS')=='1':
+                    print(PREFIX+json.dumps({'stage':'dependency-cache','text':'Checking saved dependencies'}),file=sys.stderr,flush=True)
+                if dependency_cache.restore(target,DEPENDENCY_CACHE,key):
+                    report.update(dependencies='cached',chromeReused=DEPENDENCY_CACHE['browsers'],
+                                  dependencyCache={**DEPENDENCY_CACHE,'release':target.name})
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+            # Missing, damaged or incompatible cache. npm remains authoritative.
+            report['dependencies']='fallback'
+    if report['dependencies']!='cached':
+        options={'env_override':{'npm_config_prefer_offline':'true'}} if locked else {}
+        command(target,['/usr/bin/env','npm',install],300,**options)
+        if key and (target/'node_modules').is_dir():
+            browsers=(target/dependency_cache.BROWSERS).is_dir()
+            try:
+                digest=dependency_cache.fingerprint(target,browsers)
+                report['dependencyCache']={'release':target.name,'key':key,'digest':digest,'browsers':browsers}
+            except (OSError,ValueError,RuntimeError):
+                report['dependencies']='uncacheable'
+    report['dependenciesMs']=round((time.monotonic()-started)*1000)
+    return report
+
 def build_target(root,target):
+    report={}
     kind=BUILD_CONFIG.get('kind')
-    if kind=='docker' and BUILD_CONFIG.get('skipDocker'):return
+    if kind=='docker' and BUILD_CONFIG.get('skipDocker'):return report
     if (target/'package.json').exists() and kind!='docker':
         if any((target/name).is_symlink() for name in ('package-lock.json','npm-shrinkwrap.json')):raise ValueError('Symlink lockfiles are prohibited')
         locked=any((target/name).is_file() for name in ('package-lock.json','npm-shrinkwrap.json'))
@@ -136,15 +168,18 @@ def build_target(root,target):
         if not locked and policy not in ('allow-install','install'):
             raise OperationError('חסר קובץ נעילת תלויות של npm',{'code':'NPM_LOCKFILE_MISSING','stage':'dependency-install','cwd':str(target),'stderr':'Node projects require package-lock.json or npm-shrinkwrap.json for npm ci','hint':'הוסיפו package-lock.json למאגר, או בחרו במפורש בהגדרות ההפעלה npm install כאשר אין קובץ נעילה. אם הפרויקט משתמש ב־pnpm/yarn/bun, השתמשו ב־Dockerfile מתאים במקום להחליף מנהל חבילות אוטומטית.'})
         install='install' if policy=='install' or not locked else 'ci'
-        options={'env_override':{'npm_config_prefer_offline':'true'}} if locked else {}
-        command(target,['/usr/bin/env','npm',install],300,**options)
+        report=prepare_dependencies(target,install,locked)
         package=json.loads((target/'package.json').read_text())
         startup,updates=startup_builds(package)
         scripts=([BUILD_CONFIG.get('testScript'),BUILD_CONFIG.get('buildScript')] if BUILD_CONFIG else ['test','build'])
         scripts += [script for script in startup if script not in scripts]
         for script in scripts:
             if script and BUILD_CONFIG and script not in package.get('scripts',{}):raise ValueError('Configured build/test script is missing in the new release')
-            if script and script in package.get('scripts',{}):command(target,['/usr/bin/env','npm','run',script],300)
+            if script and script in package.get('scripts',{}):
+                started=time.monotonic()
+                command(target,['/usr/bin/env','npm','run',script],300)
+                field='testsMs' if script==BUILD_CONFIG.get('testScript') else 'buildMs'
+                report[field]=report.get(field,0)+round((time.monotonic()-started)*1000)
         if updates:
             # Modify only the disposable release, after every build succeeds.
             # Source checkout, lockfiles and runtime write permissions stay intact.
@@ -159,6 +194,7 @@ def build_target(root,target):
         image='ubuntu-project-'+root.name+':'+target.name
         command(target,['/usr/bin/docker','build','-t',image,'.'],300)
         (target/'.control-image').write_text(image)
+    return report
 
 def snapshot(root):
     global GITHUB_TOKEN
@@ -178,12 +214,12 @@ def snapshot(root):
     copy(root)
     commit=digest.hexdigest()[:40];release=str(int(time.time()))+'-'+commit[:10];target=releases/release
     if target.exists():release=str(time.time_ns())+'-'+commit[:10];target=releases/release
-    staging.rename(target);build_target(root,target);readable_release(releases,target)
+    staging.rename(target);report=build_target(root,target);readable_release(releases,target)
     current=root/'current';previous=os.readlink(current) if current.is_symlink() else None
     if current.exists() and not current.is_symlink():raise ValueError('current must be a managed symlink')
     (releases/(release+'.json')).write_text(json.dumps({'previous':previous,'commit':'local-'+commit}))
     tmp=root/'.control-current';tmp.unlink(missing_ok=True);tmp.symlink_to(target);tmp.replace(current)
-    return {'release':release,'commit':'local-'+commit,'rollbackAvailable':previous is not None}
+    return {'release':release,'commit':'local-'+commit,'rollbackAvailable':previous is not None,**report}
 
 def execute(root,action,args):
     global GITHUB_TOKEN
@@ -269,11 +305,11 @@ def execute(root,action,args):
         if current.exists() and not current.is_symlink(): raise ValueError('current must be a managed symlink')
         git(root,'worktree','add','--detach',str(target),expected)
         try:
-            build_target(root,target)
+            report=build_target(root,target)
             readable_release(releases,target)
             (releases/(release+'.json')).write_text(json.dumps({'previous':previous,'commit':expected}))
             tmp=root/'.control-current'; tmp.symlink_to(target); tmp.replace(current)
-            return {'release':release,'commit':expected,'rollbackAvailable':previous is not None}
+            return {'release':release,'commit':expected,'rollbackAvailable':previous is not None,**report}
         except Exception:
             # Keep failed releases for investigation; preserve current and persistent shared data.
             raise
@@ -300,6 +336,7 @@ if __name__=='__main__':
         if has_token or has_input:
             # Anonymous stdin pipe from the helper, never an argv/env token.
             body=json.loads(sys.stdin.readline(1048576));GITHUB_TOKEN=body.get('token');BUILD_ENV=body.get('build_env',{})
+            DEPENDENCY_CACHE=body.get('dependency_cache')
             import ctypes
             ctypes.CDLL(None).prctl(4,0,0,0,0)  # PR_SET_DUMPABLE=0 on Linux.
         print(json.dumps(execute(pathlib.Path(sys.argv[1]).resolve(),sys.argv[2],sys.argv[3:])))

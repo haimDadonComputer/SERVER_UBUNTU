@@ -38,6 +38,26 @@ class LifecycleTests(unittest.TestCase):
         self.runner.assert_called_once_with(self.cfg,ANY,['pull'],120)
         self.assertEqual(result['activeCommit'],'b'*40);self.assertEqual(result['sync']['previousCommit'],'a'*40)
         self.assertEqual(result['deployment'],'healthy');build.assert_called_once();health.assert_called_once()
+    def test_sync_retains_private_cache_only_on_success_and_force_bypasses_it(self):
+        self.managed()
+        commit='a'*40
+        cache={'key':'fixture','release':'1-aaaaaaaaaa','digest':'private','browsers':True}
+        def run(cfg,p,args,timeout):
+            if args[0]=='pull':
+                return json.dumps({'commit':commit,'remoteCommit':commit,'previousCommit':commit})
+            self.assertEqual(args,['deploy-pulled',commit])
+            self.assertNotIn('dependencyCache',p)
+            return json.dumps({'commit':commit,'release':cache['release'],'dependencyCache':cache,
+                               'dependencies':'installed','dependenciesMs':10,'buildMs':12})
+        self.runner.side_effect=run
+        with patch.object(self.life,'provision'),patch.object(self.life,'state',return_value={'active':'inactive'}):
+            for force in (False,True):
+                result=self.life.sync('demo',{'confirmed':True,'reinstall':force})
+                self.assertEqual(self.registry['demo']['dependencyCache'],cache)
+                self.assertNotIn('private',json.dumps(result))
+                self.assertEqual(result['sync']['report']['dependenciesMs'],10)
+                self.assertEqual(result['sync']['report']['buildMs'],12)
+
     def test_sync_reuses_only_verified_current_release(self):
         commit='a'*40
         name='1-'+commit[:10]
@@ -51,6 +71,8 @@ class LifecycleTests(unittest.TestCase):
         with patch.object(self.life,'health') as health,patch.object(self.life,'deploy',return_value={}) as deploy:
             self.assertTrue(self.life.sync('demo',{'confirmed':True})['sync']['reused'])
             health.assert_called_once();deploy.assert_not_called()
+            self.assertFalse(self.life.sync('demo',{'confirmed':True,'reinstall':True})['sync']['reused'])
+            self.assertTrue(deploy.call_args.args[1]['reinstall'])
             for change in ({'envPending':True},{'runtimePending':True},{'activeCommit':'b'*40},{'failedCommit':commit}):
                 with patch.dict(self.registry['demo'],change):
                     self.assertFalse(self.life.sync('demo',{'confirmed':True})['sync']['reused'])

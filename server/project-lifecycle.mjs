@@ -118,6 +118,12 @@ export function registerLifecycle({
                             .object({
                                 commit: z.string().regex(/^[a-f0-9]{40}$/),
                                 reused: z.boolean().optional(),
+                                report: z.object({
+                                    dependencies: z.enum(['installed','cached','fallback','uncacheable']).optional(),
+                                    chromeReused: z.boolean().optional(),
+                                    ...Object.fromEntries(['pullMs','checkMs','prepareMs','dependenciesMs','testsMs','buildMs','publishMs','startMs','totalMs']
+                                        .map(key => [key, z.number().int().nonnegative().optional()])),
+                                }).optional(),
                                 previousCommit: z
                                     .string()
                                     .regex(/^[a-f0-9]{40}$/)
@@ -302,7 +308,7 @@ export function registerLifecycle({
         });
     app.post('/api/projects/:project/sync', async (req, res) => {
         const input = z
-            .object({ confirmed: z.literal(true) })
+            .object({ confirmed: z.literal(true), reinstall: z.boolean().optional() })
             .strict()
             .parse(req.body);
         enqueue(req, res, 'project-sync', input);

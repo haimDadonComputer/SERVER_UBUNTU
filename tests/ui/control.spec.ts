@@ -641,6 +641,7 @@ test('compact project cards expose primary actions, safe links, truthful publica
                     changed: true,
                     mode: 'live',
                     running: true,
+                    report: { dependencies: 'cached', chromeReused: true, dependenciesMs: 1200, totalMs: 4500 },
                 });
             } else commandBody = route.request().postDataJSON();
             projectJobs.unshift({
@@ -656,6 +657,7 @@ test('compact project cards expose primary actions, safe links, truthful publica
     await card.getByRole('button', { name: 'סנכרן עם הגיטהב', exact: true }).click();
     let commandDialog = page.getByRole('dialog');
     await expect(commandDialog).toContainText('main יימשך לתיקיית הפרויקט');
+    await expect(commandDialog.getByRole('checkbox', {name: /התקנה מלאה/})).not.toBeChecked();
     await commandDialog.getByRole('button', { name: 'אישור הפעולה', exact: true }).click();
     await expect(commandDialog).not.toBeVisible();
     expect(pullBody).toEqual({ confirmed: true });
@@ -664,6 +666,13 @@ test('compact project cards expose primary actions, safe links, truthful publica
         'האתר עודכן לגרסה הזו ועבר בדיקת תקינות'
     );
     await expect(card.locator('.source-sync-result')).toContainText('bbbbbbbbbbbb');
+    await expect(card.locator('.source-sync-result')).toContainText('Chrome שוחזרו מהמטמון');
+    await card.locator('.source-sync-result summary').click();
+    await expect(card.locator('.source-sync-result')).toContainText('תלויות — 1.2 שניות');
+    await card.getByRole('button', { name: 'סנכרן עם הגיטהב', exact: true }).click();
+    await commandDialog.getByRole('checkbox', {name: /התקנה מלאה/}).check();
+    await commandDialog.getByRole('button', { name: 'אישור הפעולה', exact: true }).click();
+    await expect.poll(() => pullBody).toEqual({ confirmed: true, reinstall: true });
     (projects[0] as any).source_sync_json = JSON.stringify({
         checkedAt: new Date().toISOString(),
         commit: 'b'.repeat(40),

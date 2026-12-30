@@ -26,6 +26,7 @@ export const stageLabel = (stage: string) =>
             'proxy-reload': 'מפעיל את הפרסום',
             'publication-health': 'בודק תגובת HTTP דרך הפרסום',
             'npm-install': 'מתקין תלויות',
+            'dependency-cache': 'בודק ומשחזר תלויות שמורות',
             'npm-ci': 'מתקין תלויות',
             'npm-test': 'בודק',
             'npm-build': 'בונה',

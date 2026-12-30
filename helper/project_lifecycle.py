@@ -345,6 +345,9 @@ class Lifecycle:
                 except Exception:
                     self.h['project_run'](self.cfg,p,['rollback',result['release']]);raise
                 p['image']=image
+            p.pop('dependencyCache',None)
+            if result.get('dependencyCache'):
+                p['dependencyCache']=result['dependencyCache']
             p.update(preparedCommit=result['commit'],release=result['release'],deployment='prepared')
             return result
     def deploy(self,identifier,args,start=False,*,pulled=False):
@@ -355,12 +358,22 @@ class Lifecycle:
         old=dict(p);result=None
         self.begin(identifier,old,'deploy',expected=args.get('expected'))
         try:
+            if pulled and args.get('reinstall'):p.pop('dependencyCache',None)
+            started=time.monotonic()
             if start and p.get('release') and not p.get('runtimePending') and not args.get('rebuild'):pass
             elif pulled:result=self.release(identifier,p,args['expected'],pulled=True)
             else:result=self.release(identifier,p,args.get('expected'))
+            report={}
+            if pulled and result:
+                report={key:result[key] for key in ('dependencies','chromeReused','dependenciesMs','testsMs','buildMs') if key in result}
+                elapsed=round((time.monotonic()-started)*1000)
+                report['prepareMs']=max(0,elapsed-sum(report.get(k,0) for k in ('dependenciesMs','testsMs','buildMs')))
+            started=time.monotonic()
             if old.get('release') and self.state(old).get('active')=='active':self.h['run'](['/usr/bin/systemctl','stop',self.names(identifier)['unit']],timeout=45)
             self.provision(identifier,p)
+            report['publishMs']=round((time.monotonic()-started)*1000)
             if start or was_running:
+                started=time.monotonic()
                 emit('starting')
                 if p.get('externalService'):
                     self.h['service_action'](self.cfg,{'service':p['externalService'],'operation':'stop','confirmed':True});p.pop('externalService',None)
@@ -371,10 +384,13 @@ class Lifecycle:
                         raise OperationError('פורט ההפעלה תפוס או שמור לפרויקט אחר',{'code':'PROJECT_PORT_CONFLICT','stage':'port-check','stderr':json.dumps(status,ensure_ascii=False),'hint':'בחרו פורט פנוי או עצרו במפורש את התהליך המתנגש. המערכת אינה עוצרת תהליכים אחרים אוטומטית.'})
                 self.h['run'](['/usr/bin/systemctl','restart',self.names(identifier)['unit']],timeout=45)
                 emit('health');self.health(identifier,p)
+                report['startMs']=round((time.monotonic()-started)*1000)
                 p.update(desired='running',activeCommit=p['preparedCommit'],envPending=False,deployment='healthy')
             else:p.update(desired='stopped',deployment='prepared-stopped')
             p.update(failedCommit=None,runtimePending=False,deployedAt=timestamp());self.save(identifier,p,True);self.finish(identifier)
-            return self.public(identifier,p)
+            public=self.public(identifier,p)
+            if pulled:public['syncReport']=report
+            return public
         except Exception as error:
             emit('rollback')
             restored=False;recovery_error=None
@@ -451,18 +467,27 @@ class Lifecycle:
         if args.get('confirmed') is not True:raise ValueError('Explicit confirmation required')
         if (p.get('branch') or 'main')!='main':raise ValueError('Live sync requires the configured main branch')
         if not p.get('repo') or p.get('ownership')!='managed' or not p.get('runtime'):raise ValueError('Configure a repository and managed runtime before live sync')
+        reinstall=args.get('reinstall',False)
+        if type(reinstall) is not bool or (reinstall and p['runtime']['kind']!='node'):
+            raise ValueError('Full installation is available for Node projects only')
+        started=time.monotonic()
         emit('project-pull',text='Pulling main and preserving the previous source commit')
         pulled=json.loads(self.h['project_run'](self.cfg,p,['pull'],120))
         commit=pulled.get('commit');previous=pulled.get('previousCommit')
         if not isinstance(commit,str) or not re.fullmatch(r'[a-f0-9]{40}',commit):raise ValueError('Pull did not return a verified commit')
         if pulled.get('remoteCommit')!=commit:raise ValueError('Local HEAD does not match the fetched main commit')
-        reused=self.current_release_matches(identifier,p,commit)
+        pull_ms=round((time.monotonic()-started)*1000)
+        checked=time.monotonic()
+        reused=not reinstall and self.current_release_matches(identifier,p,commit)
         if reused:
             p.update(remoteCommit=commit,checkedAt=timestamp())
             result=self.save(identifier,p)
+            report={'checkMs':round((time.monotonic()-checked)*1000)}
         else:
-            result=self.deploy(identifier,{'expected':commit},pulled=True)
-        return {**result,'sync':{'commit':commit,'reused':reused,'previousCommit':previous if isinstance(previous,str) and re.fullmatch(r'[a-f0-9]{40}',previous) else None}}
+            result=self.deploy(identifier,{'expected':commit,'reinstall':reinstall},pulled=True)
+            report=result.pop('syncReport',{})
+        report.update(pullMs=pull_ms,totalMs=round((time.monotonic()-started)*1000))
+        return {**result,'sync':{'commit':commit,'reused':reused,'report':report,'previousCommit':previous if isinstance(previous,str) and re.fullmatch(r'[a-f0-9]{40}',previous) else None}}
     def command(self,identifier,args):
         p=self.lookup(identifier);runtime=p.get('runtime',{})
         if args.get('confirmed') is not True:raise ValueError('Explicit confirmation required')

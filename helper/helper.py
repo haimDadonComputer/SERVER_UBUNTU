@@ -306,7 +306,7 @@ def all_projects(cfg):
     # Preserve existing installations. Static entries keep their operator settings.
     registry=read_project_registry(cfg)
     result={**registry,**cfg.get('projects',{})}
-    lifecycle_keys={'operationId','runtime','runtimePending','ownership','lifecycle','desired','updates','remoteCommit','preparedCommit','activeCommit','failedCommit','checkedAt','deployedAt','deployment','archivedAt','archive','publicBuild','envPending','externalService','release','image'}
+    lifecycle_keys={'operationId','runtime','runtimePending','ownership','lifecycle','desired','updates','remoteCommit','preparedCommit','activeCommit','failedCommit','checkedAt','deployedAt','deployment','archivedAt','archive','publicBuild','envPending','externalService','release','image','dependencyCache'}
     for identifier,static in cfg.get('projects',{}).items():
         override=registry.get(identifier,{})
         result[identifier]={**static,**{k:v for k,v in override.items() if k in lifecycle_keys}}
@@ -429,7 +429,11 @@ def project_run(cfg, p, args, timeout=30):
         runtime=p['runtime'];env+=['UC_RUNTIME_BUILD='+json.dumps({'kind':runtime['kind'],'mode':runtime.get('mode'),'script':runtime.get('script'),'dependencyInstall':runtime.get('dependencyInstall','locked'),'testScript':runtime.get('testScript',''),'buildScript':runtime.get('buildScript',''),'storageDirectories':runtime.get('storageDirectories',[]),'skipDocker':True})]
     if args[0] in ('deploy','deploy-pulled','snapshot'):
         values=Lifecycle(cfg,globals()).metadata_values(p)
-        credential_input=json.dumps({'build_env':values})+'\n';env+=['UC_RUNNER_INPUT=1']
+        inputs={'build_env':values}
+        if p.get('ownership')=='managed' and p['runtime']['kind']=='node':
+            cache=p.get('dependencyCache') or {}
+            inputs['dependency_cache']=cache if cache.get('release')==p.get('release') else {}
+        credential_input=json.dumps(inputs)+'\n';env+=['UC_RUNNER_INPUT=1']
     if p.get('auth')=='github-app' and args[0] in ('clone','preview','deploy','pull'):
         lease=github_broker('repository-token',{'repositoryId':p['github_repository_id']})
         if lease['repository']['clone_url']!=p['repo']:raise ValueError('כתובת המאגר השתנתה. יש לייבא מחדש לתיקייה חדשה.')

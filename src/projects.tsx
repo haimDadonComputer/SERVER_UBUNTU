@@ -19,6 +19,31 @@ import { NetworkSettings } from './network';
 import { stageLabel } from './jobs';
 import { projectAccess } from './project-access';
 type Data = Record<string, any>;
+
+function SyncReport({ report }: { report: Data }) {
+    const steps = [
+        ['pullMs', 'משיכה מ־GitHub'], ['checkMs', 'אימות הגרסה'],
+        ['prepareMs', 'הכנת קבצים'], ['dependenciesMs', 'תלויות'],
+        ['testsMs', 'בדיקות'], ['buildMs', 'בנייה'], ['publishMs', 'פריסה'],
+        ['startMs', 'הפעלה ובדיקת תקינות'],
+    ];
+    const seconds = (ms: number) => ms < 100 ? 'פחות מ־0.1' : (ms / 1000).toFixed(1);
+    return (
+        <>
+            {report.dependencies && <small>
+                {report.dependencies === 'cached'
+                    ? report.chromeReused ? 'התלויות ו־Chrome שוחזרו מהמטמון' : 'התלויות שוחזרו מהמטמון'
+                    : 'התלויות הותקנו מחדש'}
+            </small>}
+            <details>
+                <summary>זמן סנכרון כולל {seconds(report.totalMs)} שניות</summary>
+                {steps.map(([field, label]) => Number.isFinite(report[field]) && (
+                    <div key={field}>{label} — {seconds(report[field])} שניות</div>
+                ))}
+            </details>
+        </>
+    );
+}
 type Api = (path: string, method?: string, body?: unknown) => Promise<any>;
 function Popup({
     title,
@@ -284,6 +309,7 @@ export function ProjectActions({
                                 : 'הגרסה החדשה מוכנה; הפרויקט נשאר כבוי.'
                             : 'המשיכה אינה מפעילה קוד חדש באתר. להפעלת השינויים יש לבצע עדכון ופריסה.'}
                     </small>
+                    {Number.isFinite(sourceSync.report?.totalMs) && <SyncReport report={sourceSync.report} />}
                 </div>
             )}
             <div className="project-actions">
@@ -633,7 +659,7 @@ export function ProjectActions({
                 >
                     <p className="muted">
                         {modal === 'sync'
-                            ? 'main יימשך לתיקיית הפרויקט, ותישמר נקודת חזרה לקוד הקודם. האתר הפעיל יעודכן וייבדק; בכשל בפריסה המערכת תנסה להחזיר את הגרסה הקודמת. פרויקט כבוי יישאר כבוי. הכנת הגרסה כוללת התקנת תלויות ובנייה לפי ההגדרות.'
+                            ? 'main יימשך לתיקיית הפרויקט, ותישמר נקודת חזרה לקוד הקודם. האתר הפעיל יעודכן וייבדק. בכשל בפריסה המערכת תנסה להחזיר את הגרסה הקודמת. פרויקט כבוי יישאר כבוי.'
                             : modal === 'pull'
                               ? 'השינויים יימשכו מהענף שהוגדר ב־GitHub אל תיקיית המקור בשרת, ללא התקנת תלויות, בנייה או הפעלה מחדש. הגרסה הפעילה לא תשתנה. שינויים מקומיים או היסטוריה שהתפצלה יחסמו את המשיכה; לא תתבצע העלאה ל־GitHub.'
                               : modal === 'archive'
@@ -682,9 +708,17 @@ export function ProjectActions({
                                 void action(modal, 'POST', {
                                     confirmed: true,
                                     ...(modal === 'archive' ? { confirmName: typed } : {}),
+                                    ...(modal === 'sync' && new FormData(e.currentTarget).has('reinstall')
+                                        ? { reinstall: true } : {}),
                                 });
                         }}
                     >
+                        {modal === 'sync' && p.runtime?.kind === 'node' && (
+                            <label>
+                                <input type="checkbox" name="reinstall" />
+                                התקנה מלאה של התלויות ובנייה מחדש, גם אם הקוד לא השתנה
+                            </label>
+                        )}
                         {['archive', 'purge'].includes(modal) && (
                             <label>
                                 להמשך הקלידו {p.id}

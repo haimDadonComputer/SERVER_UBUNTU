@@ -39,7 +39,8 @@ test('lifecycle API preserves authentication, CSRF, session-only actions and pro
                 ...record,
                 desired: 'running',
                 activeCommit: 'c'.repeat(40),
-                sync: { commit: 'c'.repeat(40), previousCommit: 'b'.repeat(40) },
+                sync: { commit: 'c'.repeat(40), previousCommit: 'b'.repeat(40),
+                    report: { dependencies: 'cached', chromeReused: true, totalMs: 321, privateKey: 'omit' } },
             };
         if (action === 'project-pull') {
             if (pullResult instanceof Error) throw pullResult;
@@ -179,6 +180,9 @@ test('lifecycle API preserves authentication, CSRF, session-only actions and pro
     );
     assert.equal(syncedState.activeCommit, 'c'.repeat(40));
     assert.equal(syncedState.sync, undefined);
+    const report = JSON.parse(db.prepare('SELECT source_sync_json FROM projects WHERE id=?').get('demo').source_sync_json).report;
+    assert.deepEqual(report, { dependencies: 'cached', chromeReused: true, totalMs: 321 });
+    assert.equal((await request('/projects/demo/sync', 'POST', { confirmed: true, reinstall: 'yes' })).status, 400);
     for (const headers of [{ 'X-CSRF-Token': 'bad' }, { Origin: 'https://other.example' }])
         assert.equal(
             (

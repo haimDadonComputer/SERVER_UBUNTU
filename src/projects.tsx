@@ -275,7 +275,11 @@ export function ProjectActions({
                     </small>
                     <small>
                         {sourceSync.mode === 'live'
-                            ? sourceSync.running
+                            ? sourceSync.reused
+                                ? sourceSync.running
+                                    ? 'הגרסה הפעילה כבר מעודכנת ועברה בדיקת תקינות ללא הפעלה מחדש.'
+                                    : 'הגרסה המוכנה כבר מעודכנת והפרויקט נשאר כבוי.'
+                                : sourceSync.running
                                 ? 'האתר עודכן לגרסה הזו ועבר בדיקת תקינות.'
                                 : 'הגרסה החדשה מוכנה; הפרויקט נשאר כבוי.'
                             : 'המשיכה אינה מפעילה קוד חדש באתר. להפעלת השינויים יש לבצע עדכון ופריסה.'}

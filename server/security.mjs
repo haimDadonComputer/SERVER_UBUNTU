@@ -50,6 +50,9 @@ export function redact(text) {
             '[REDACTED]'
         );
 }
+export const idleMinutes = 60;
+export const idleTimeoutMs = idleMinutes * 60_000;
+
 export function sessionFromRequest(req, db, { touch = false } = {}) {
     const raw = (req.headers.cookie || '')
         .split(';')
@@ -63,7 +66,7 @@ export function sessionFromRequest(req, db, { touch = false } = {}) {
         )
         .get(hash(raw));
     const now = Date.now();
-    if (!s || now - s.touched > 15 * 60e3 || now - s.created > 8 * 3600e3) {
+    if (!s || now - s.touched >= idleTimeoutMs || now - s.created > 8 * 3600e3) {
         if (s) db.prepare('DELETE FROM sessions WHERE hash=?').run(s.hash);
         return null;
     }

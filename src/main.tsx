@@ -774,7 +774,7 @@ function App() {
                     <div className="local-note">
                         <ShieldCheck size={20} />
                         <div>
-                            גישה מוגנת<small>Session מאובטח · ניתוק לאחר 15 דקות</small>
+                            גישה מוגנת<small>Session מאובטח · ניתוק לאחר שעה ללא פעילות</small>
                         </div>
                     </div>
                     <button
@@ -2304,7 +2304,7 @@ function App() {
                                         </button>
                                     </div>
                                     <p className="hint">
-                                        <Lock size={14} /> ניתוק אחרי 15 דקות ללא פעילות. תוקף חיבור
+                                        <Lock size={14} /> ניתוק אחרי שעה ללא פעילות. תוקף חיבור
                                         מרבי: 8 שעות.
                                     </p>
                                 </section>

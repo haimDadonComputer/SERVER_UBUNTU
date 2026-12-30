@@ -1,5 +1,6 @@
 """Persistent project storage and a root-owned runtime view, never writable source."""
 import contextlib
+import ctypes
 import hashlib
 import json
 import os
@@ -123,6 +124,16 @@ def directory(path,create=False):
         yield fd
     finally:os.close(fd)
 
+def flush_staged_code(fd):
+    # Ubuntu 24.04 reports writeback errors through syncfs. Flush the filesystem
+    # containing the private staging tree once, before it can receive a seal.
+    syncfs=ctypes.CDLL(None,use_errno=True).syncfs
+    syncfs.argtypes=[ctypes.c_int]
+    syncfs.restype=ctypes.c_int
+    if syncfs(fd)!=0:
+        error=ctypes.get_errno()
+        raise OSError(error,os.strerror(error))
+
 def copy_tree(source,target,*,code=False,skip=(),group=None,preserve_existing=False):
     """Descriptor-anchored copy. Existing data is never overwritten or removed."""
     conflicts=[]
@@ -180,7 +191,7 @@ def copy_tree(source,target,*,code=False,skip=(),group=None,preserve_existing=Fa
                                     if not left:break
                             finally:os.close(existing)
                         else:
-                            temporary='.uc-copy-'+uuid.uuid4().hex
+                            temporary=name if code else '.uc-copy-'+uuid.uuid4().hex
                             b=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=dst)
                             try:
                                 while True:
@@ -193,20 +204,21 @@ def copy_tree(source,target,*,code=False,skip=(),group=None,preserve_existing=Fa
                                     if group is not None:os.fchown(b,0,group)
                                 else:
                                     owner=os.fstat(dst);os.fchown(b,owner.st_uid,owner.st_gid)
-                                os.fsync(b)
-                                after=os.fstat(a)
-                                if (after.st_size,after.st_mtime_ns)!=(opened.st_size,opened.st_mtime_ns):raise ValueError('Source changed during preparation')
-                                # Publish complete files only, without replacing a concurrently
-                                # created destination. A failed copy cannot become private data.
-                                os.link(temporary,name,src_dir_fd=dst,dst_dir_fd=dst,follow_symlinks=False)
-                                os.fsync(dst)
+                                    os.fsync(b)
+                                    after=os.fstat(a)
+                                    if (after.st_size,after.st_mtime_ns)!=(opened.st_size,opened.st_mtime_ns):raise ValueError('Source changed during preparation')
+                                    # Persistent files can be visible individually during migration.
+                                    os.link(temporary,name,src_dir_fd=dst,dst_dir_fd=dst,follow_symlinks=False)
+                                    os.fsync(dst)
                             finally:
-                                os.close(b);os.unlink(temporary,dir_fd=dst)
+                                os.close(b)
+                                if not code:os.unlink(temporary,dir_fd=dst)
                         after=os.fstat(a)
                         if (after.st_size,after.st_mtime_ns)!=(opened.st_size,opened.st_mtime_ns):raise ValueError('Source changed during preparation')
                     finally:os.close(a)
                 else:raise ValueError('Special file in project storage/code: '+rel)
         copy(source_fd,target_fd)
+        if code:flush_staged_code(target_fd)
     return conflicts
 
 

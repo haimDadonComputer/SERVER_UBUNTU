@@ -117,6 +117,7 @@ export function registerLifecycle({
                         const sync = z
                             .object({
                                 commit: z.string().regex(/^[a-f0-9]{40}$/),
+                                reused: z.boolean().optional(),
                                 previousCommit: z
                                     .string()
                                     .regex(/^[a-f0-9]{40}$/)

@@ -74,6 +74,11 @@ class StorageDiscoveryTests(unittest.TestCase):
 class StorageCopyTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.base=pathlib.Path(self.tmp.name);self.source=self.base/'source';self.source.mkdir();self.target=self.base/'target'
+    def test_code_flush_failure_prevents_publication(self):
+        (self.source/'module.js').write_text('test')
+        with patch('project_storage.flush_staged_code',side_effect=OSError('flush failed')):
+            with self.assertRaisesRegex(OSError,'flush failed'):copy_tree(self.source,self.target,code=True)
+
     def test_copy_preserves_originals_and_refuses_conflicting_data(self):
         (self.source/'nested').mkdir();(self.source/'nested/image').write_bytes(b'keep')
         copy_tree(self.source,self.target);copy_tree(self.source,self.target)

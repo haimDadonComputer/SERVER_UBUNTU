@@ -126,7 +126,7 @@ test('session expiry is idle-based and not renewed by background reads', async (
         1,
         'csrf',
         now,
-        now - 16 * 60e3
+        now - 60 * 60e3
     );
     const req = { headers: { cookie: 'uc_session=raw' } };
     assert.equal(sessionFromRequest(req, db), null);
@@ -136,10 +136,15 @@ test('session expiry is idle-based and not renewed by background reads', async (
         1,
         'csrf',
         now,
-        now - 60000
+        now - 59 * 60e3
     );
     const before = sessionFromRequest(req, db).touched;
+    assert.equal(before, now - 59 * 60e3);
     assert.equal(sessionFromRequest(req, db).touched, before);
+    assert.ok(sessionFromRequest(req, db, { touch: true }));
+    assert.ok(sessionFromRequest(req, db).touched >= now);
+    db.prepare('UPDATE sessions SET created=?').run(now - 9 * 3600e3);
+    assert.equal(sessionFromRequest(req, db), null);
 });
 test('queue serializes jobs, prevents duplicates and records failures', async (t) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'uc-queue-'));

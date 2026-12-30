@@ -427,7 +427,7 @@ def project_run(cfg, p, args, timeout=30):
     credential_input=None
     if p.get('ownership')=='managed':
         runtime=p['runtime'];env+=['UC_RUNTIME_BUILD='+json.dumps({'kind':runtime['kind'],'mode':runtime.get('mode'),'script':runtime.get('script'),'dependencyInstall':runtime.get('dependencyInstall','locked'),'testScript':runtime.get('testScript',''),'buildScript':runtime.get('buildScript',''),'storageDirectories':runtime.get('storageDirectories',[]),'skipDocker':True})]
-    if args[0] in ('deploy','snapshot'):
+    if args[0] in ('deploy','deploy-pulled','snapshot'):
         values=Lifecycle(cfg,globals()).metadata_values(p)
         credential_input=json.dumps({'build_env':values})+'\n';env+=['UC_RUNNER_INPUT=1']
     if p.get('auth')=='github-app' and args[0] in ('clone','preview','deploy','pull'):
@@ -441,7 +441,7 @@ def project_run(cfg, p, args, timeout=30):
         uid=pwd.getpwnam(cfg.get('project_user','ubuntu-projects')).pw_uid
         env+=['DOCKER_HOST=unix:///run/user/%d/docker.sock'%uid,'XDG_RUNTIME_DIR=/run/user/%d'%uid]
     argv=[*env,'/usr/bin/python3','/opt/ubuntu-control/helper/project_runner.py',p['root'],*args]
-    if args[0] in ('deploy','snapshot'):
+    if args[0] in ('deploy','deploy-pulled','snapshot'):
         life=Lifecycle(cfg,globals());unit=life.names(life.identifier(p))['build']+'-source.service'
         return build_run(unit,cfg.get('project_user','ubuntu-projects'),cfg.get('project_group','ubuntu-projects'),argv,timeout,credential_input)
     return run(['/usr/sbin/runuser', '-u', cfg.get('project_user','ubuntu-projects'), '--', *argv], timeout=timeout, input_text=credential_input)

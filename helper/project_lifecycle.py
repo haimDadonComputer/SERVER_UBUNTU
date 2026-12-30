@@ -328,12 +328,12 @@ class Lifecycle:
                     if any(unit in line.split('/') for line in pathlib.Path('/proc/'+str(row['pid'])+'/cgroup').read_text().splitlines()):return True
                 except OSError:pass
         return False
-    def release(self,identifier,p,expected=None):
+    def release(self,identifier,p,expected=None,*,pulled=False):
         with BUILD_LOCK:
-            options=self.options(identifier)
-            if options['git']:
+            if pulled or self.options(identifier)['git']:
                 if expected is None:expected=json.loads(self.h['project_run'](self.cfg,p,['preview'],60))['remoteCommit']
-                result=json.loads(self.h['project_run'](self.cfg,p,['deploy',expected],1200))
+                action='deploy-pulled' if pulled else 'deploy'
+                result=json.loads(self.h['project_run'](self.cfg,p,[action,expected],1200))
                 p.update(remoteCommit=result['commit'],checkedAt=timestamp())
             else:result=json.loads(self.h['project_run'](self.cfg,p,['snapshot'],1200))
             if p['runtime']['kind']=='docker':
@@ -347,7 +347,7 @@ class Lifecycle:
                 p['image']=image
             p.update(preparedCommit=result['commit'],release=result['release'],deployment='prepared')
             return result
-    def deploy(self,identifier,args,start=False):
+    def deploy(self,identifier,args,start=False,*,pulled=False):
         operation_started=time.time()
         p=self.lookup(identifier)
         if p.get('ownership')!='managed':raise ValueError('Configure a managed runtime before activation')
@@ -356,6 +356,7 @@ class Lifecycle:
         self.begin(identifier,old,'deploy',expected=args.get('expected'))
         try:
             if start and p.get('release') and not p.get('runtimePending') and not args.get('rebuild'):pass
+            elif pulled:result=self.release(identifier,p,args['expected'],pulled=True)
             else:result=self.release(identifier,p,args.get('expected'))
             if old.get('release') and self.state(old).get('active')=='active':self.h['run'](['/usr/bin/systemctl','stop',self.names(identifier)['unit']],timeout=45)
             self.provision(identifier,p)
@@ -428,6 +429,23 @@ class Lifecycle:
                 self.h['run'](['/usr/bin/systemctl','restart',self.names(identifier)['unit']]);self.health(identifier,old)
             self.save(identifier,old,True);self.finish(identifier)
             raise
+    def current_release_matches(self,identifier,p,commit):
+        if p.get('runtimePending') or p.get('envPending') or p.get('failedCommit'):return False
+        release=p.get('release') or ''
+        if p.get('preparedCommit')!=commit or not re.fullmatch(r'\d+-'+commit[:10],release):return False
+        root=pathlib.Path(p['root'])
+        target=root/'.control-releases'/release
+        if target.is_symlink() or not target.is_dir() or not (root/'current').is_symlink():return False
+        if os.readlink(root/'current')!=str(target):return False
+        if p.get('desired')=='stopped':
+            return p.get('deployment')=='prepared-stopped' and self.state(p).get('active')=='inactive'
+        if p.get('desired')!='running' or p.get('deployment')!='healthy' or p.get('activeCommit')!=commit:return False
+        emit('health')
+        try:self.health(identifier,p)
+        except ValueError:
+            # Preserve sync's ability to repair a stopped or unhealthy application.
+            return False
+        return True
     def sync(self,identifier,args):
         p=self.lookup(identifier)
         if args.get('confirmed') is not True:raise ValueError('Explicit confirmation required')
@@ -437,10 +455,14 @@ class Lifecycle:
         pulled=json.loads(self.h['project_run'](self.cfg,p,['pull'],120))
         commit=pulled.get('commit');previous=pulled.get('previousCommit')
         if not isinstance(commit,str) or not re.fullmatch(r'[a-f0-9]{40}',commit):raise ValueError('Pull did not return a verified commit')
-        # Always prepare the pulled commit, even when source was already current:
-        # the running release may still be older. Lifecycle handles rollback.
-        result=self.deploy(identifier,{'expected':commit})
-        return {**result,'sync':{'commit':commit,'previousCommit':previous if isinstance(previous,str) and re.fullmatch(r'[a-f0-9]{40}',previous) else None}}
+        if pulled.get('remoteCommit')!=commit:raise ValueError('Local HEAD does not match the fetched main commit')
+        reused=self.current_release_matches(identifier,p,commit)
+        if reused:
+            p.update(remoteCommit=commit,checkedAt=timestamp())
+            result=self.save(identifier,p)
+        else:
+            result=self.deploy(identifier,{'expected':commit},pulled=True)
+        return {**result,'sync':{'commit':commit,'reused':reused,'previousCommit':previous if isinstance(previous,str) and re.fullmatch(r'[a-f0-9]{40}',previous) else None}}
     def command(self,identifier,args):
         p=self.lookup(identifier);runtime=p.get('runtime',{})
         if args.get('confirmed') is not True:raise ValueError('Explicit confirmation required')

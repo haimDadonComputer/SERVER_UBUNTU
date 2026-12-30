@@ -8,7 +8,7 @@ import fs from 'node:fs/promises';
 import { backup } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { audit } from './db.mjs';
-import { hash, token, equal, seal, unseal, totp, sessionFromRequest, redact } from './security.mjs';
+import { hash, token, equal, seal, unseal, totp, sessionFromRequest, redact, idleMinutes, idleTimeoutMs } from './security.mjs';
 import * as OTPAuth from 'otpauth';
 import { Queue } from './queue.mjs';
 import { listFiles, readFile, writeFile, createDirectory, deleteEntry } from './files.mjs';
@@ -146,8 +146,8 @@ export async function createApp({ db, config, helper }) {
                     return res.status(401).json({ error: 'קוד האימות כבר נוצל. המתינו לקוד הבא.' });
             }
             db.prepare('DELETE FROM attempts WHERE ip=?').run(ip);
-            db.prepare('DELETE FROM sessions WHERE touched<? OR created<?').run(
-                now - 15 * 60e3,
+            db.prepare('DELETE FROM sessions WHERE touched<=? OR created<?').run(
+                now - idleTimeoutMs,
                 now - 8 * 3600e3
             );
             const raw = token(),
@@ -615,7 +615,7 @@ export async function createApp({ db, config, helper }) {
             origin: config.origin,
             host: config.host,
             port: config.port,
-            idleMinutes: 15,
+            idleMinutes,
             preferences: setting
                 ? JSON.parse(setting.value)
                 : { refresh: 5, diskAlert: 90, memoryAlert: 90 },

@@ -28,8 +28,9 @@ class LifecycleTests(unittest.TestCase):
     def test_sync_pulls_main_then_deploys_exact_commit_even_when_release_exists(self):
         self.managed();self.registry['demo'].update(release='1-aaaaaaaaaa',preparedCommit='a'*40,runtimePending=False,desired='running')
         self.runner.reset_mock()
-        self.runner.return_value=json.dumps({'commit':'b'*40,'previousCommit':'a'*40})
-        def release(identifier,p,expected):
+        self.runner.return_value=json.dumps({'commit':'b'*40,'remoteCommit':'b'*40,'previousCommit':'a'*40})
+        def release(identifier,p,expected,*,pulled):
+            self.assertTrue(pulled)
             self.assertEqual(expected,'b'*40);p.update(release='2-bbbbbbbbbb',preparedCommit='b'*40)
             return {'release':p['release'],'commit':expected}
         with patch.object(self.life,'release',side_effect=release) as build,patch.object(self.life,'provision'),patch.object(self.life,'health') as health:
@@ -37,6 +38,30 @@ class LifecycleTests(unittest.TestCase):
         self.runner.assert_called_once_with(self.cfg,ANY,['pull'],120)
         self.assertEqual(result['activeCommit'],'b'*40);self.assertEqual(result['sync']['previousCommit'],'a'*40)
         self.assertEqual(result['deployment'],'healthy');build.assert_called_once();health.assert_called_once()
+    def test_sync_reuses_only_verified_current_release(self):
+        commit='a'*40
+        name='1-'+commit[:10]
+        target=self.root/'.control-releases'/name
+        target.mkdir(parents=True)
+        try:(self.root/'current').symlink_to(target,target_is_directory=True)
+        except OSError as error:self.skipTest(str(error))
+        self.managed()
+        self.registry['demo'].update(release=name,preparedCommit=commit,activeCommit=commit,runtimePending=False,desired='running',deployment='healthy')
+        self.runner.return_value=json.dumps({'commit':commit,'remoteCommit':commit,'previousCommit':commit})
+        with patch.object(self.life,'health') as health,patch.object(self.life,'deploy',return_value={}) as deploy:
+            self.assertTrue(self.life.sync('demo',{'confirmed':True})['sync']['reused'])
+            health.assert_called_once();deploy.assert_not_called()
+            for change in ({'envPending':True},{'runtimePending':True},{'activeCommit':'b'*40},{'failedCommit':commit}):
+                with patch.dict(self.registry['demo'],change):
+                    self.assertFalse(self.life.sync('demo',{'confirmed':True})['sync']['reused'])
+            health.side_effect=ValueError('unhealthy')
+            self.assertFalse(self.life.sync('demo',{'confirmed':True})['sync']['reused'])
+            self.registry['demo'].update(desired='stopped',deployment='prepared-stopped')
+            with patch.object(self.life,'state',return_value={'active':'inactive'}):
+                self.assertTrue(self.life.sync('demo',{'confirmed':True})['sync']['reused'])
+            self.runner.return_value=json.dumps({'commit':commit,'remoteCommit':'b'*40})
+            with self.assertRaisesRegex(ValueError,'HEAD'):self.life.sync('demo',{'confirmed':True})
+
     def test_sync_refuses_wrong_branch_and_failed_pull_without_deploying(self):
         self.managed();self.registry['demo']['branch']='develop'
         with patch.object(self.life,'deploy') as deploy:

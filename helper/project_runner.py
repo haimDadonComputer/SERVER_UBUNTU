@@ -135,7 +135,9 @@ def build_target(root,target):
         policy=BUILD_CONFIG.get('dependencyInstall','locked')
         if not locked and policy not in ('allow-install','install'):
             raise OperationError('חסר קובץ נעילת תלויות של npm',{'code':'NPM_LOCKFILE_MISSING','stage':'dependency-install','cwd':str(target),'stderr':'Node projects require package-lock.json or npm-shrinkwrap.json for npm ci','hint':'הוסיפו package-lock.json למאגר, או בחרו במפורש בהגדרות ההפעלה npm install כאשר אין קובץ נעילה. אם הפרויקט משתמש ב־pnpm/yarn/bun, השתמשו ב־Dockerfile מתאים במקום להחליף מנהל חבילות אוטומטית.'})
-        command(target,['/usr/bin/env','npm','install' if policy=='install' or not locked else 'ci'],300)
+        install='install' if policy=='install' or not locked else 'ci'
+        options={'env_override':{'npm_config_prefer_offline':'true'}} if locked else {}
+        command(target,['/usr/bin/env','npm',install],300,**options)
         package=json.loads((target/'package.json').read_text())
         startup,updates=startup_builds(package)
         scripts=([BUILD_CONFIG.get('testScript'),BUILD_CONFIG.get('buildScript')] if BUILD_CONFIG else ['test','build'])
@@ -247,12 +249,16 @@ def execute(root,action,args):
         return {**result,'previousCommit':s['commit'],'changed':result['commit']!=s['commit'],'backupBranch':backup,'codeOnly':True}
     releases=root/'.control-releases'
     current=root/'current'
-    if action=='deploy':
+    if action in ('deploy','deploy-pulled'):
         s=status(root)
         if s['dirty']: raise ValueError('Local modifications prevent deployment')
         expected=args[0]
         if not re.fullmatch(r'[a-f0-9]{40}',expected): raise ValueError('Invalid expected commit')
-        fetch(root,'origin')
+        # A sync already fetched under the same project lock. Revalidate both
+        # refs without issuing another network request or obtaining a token.
+        if action=='deploy-pulled':
+            if s['commit']!=expected:raise ValueError('Source changed after pull')
+        else:fetch(root,'origin')
         GITHUB_TOKEN=None  # Build/test lifecycle scripts never receive Git credentials.
         if git(root,'rev-parse','refs/remotes/origin/'+s['branch'])!=expected: raise ValueError('Remote changed; preview again')
         releases.mkdir(exist_ok=True)

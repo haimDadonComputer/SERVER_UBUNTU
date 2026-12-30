@@ -38,6 +38,20 @@ class RunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d,patch.object(r,'status',return_value={'dirty':False,'branch':'main','commit':'a'*40}),patch.object(r,'fetch'),patch.object(r,'git'):
             result=r.execute(pathlib.Path(d),'pull',[])
             self.assertFalse(result['changed']);self.assertEqual(result['previousCommit'],result['commit'])
+    def test_pulled_deployment_rechecks_refs_without_another_fetch(self):
+        commit='a'*40
+        with tempfile.TemporaryDirectory() as d,patch.object(r,'status',return_value={'dirty':False,'branch':'main','commit':commit}),patch.object(r,'fetch') as fetch,patch.object(r,'git',return_value='b'*40) as git:
+            root=pathlib.Path(d)
+            with self.assertRaisesRegex(ValueError,'Source changed'):r.execute(root,'deploy-pulled',['b'*40])
+            with self.assertRaisesRegex(ValueError,'Remote changed'):r.execute(root,'deploy-pulled',[commit])
+            git.return_value=commit
+            with patch.object(r,'build_target',side_effect=ValueError('build reached')):
+                with self.assertRaisesRegex(ValueError,'build reached'):r.execute(root,'deploy-pulled',[commit])
+            fetch.assert_not_called()
+            git.return_value='b'*40
+            with self.assertRaisesRegex(ValueError,'Remote changed'):r.execute(root,'deploy',[commit])
+            fetch.assert_called_once()
+
     def test_dirty_pull_does_not_fetch_or_modify_files(self):
         with tempfile.TemporaryDirectory() as d,patch.object(r,'status',return_value={'dirty':True}),patch.object(r,'fetch') as fetch:
             with self.assertRaises(ValueError):r.execute(pathlib.Path(d),'pull',[])
